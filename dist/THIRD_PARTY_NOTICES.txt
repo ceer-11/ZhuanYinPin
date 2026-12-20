@@ -1,0 +1,28 @@
+# 第三方组件与许可说明
+
+“转音频”自身使用 Python 标准库（Tkinter）编写，并随程序分发以下两个独立的第三方可执行组件。它们均未修改，仅作为独立进程被调用。
+
+## 1. Unlock Music CLI (um.exe)
+
+- 版本：v0.2.20（Windows amd64）
+- 用途：识别并解密受支持的加密音乐文件，输出原始音频流（必要时写入歌曲标签与封面）。
+- 项目主页：https://git.um-react.app/um/cli
+- 源代码：https://git.um-react.app/um/cli
+- 许可：MIT License
+- 许可全文：见 `licenses/UNLOCK_MUSIC_LICENSE.txt`
+- 说明：`bin/um.exe` 为官方发布压缩包 `um-windows-amd64-v0.2.20.zip` 中的未修改文件。
+
+## 2. FFmpeg (ffmpeg.exe)
+
+- 版本：8.0.1 essentials build（Windows 64-bit，来自 gyan.dev）
+- 用途：将解密后的 FLAC / OGG / M4A / WAV 等音频转码为 MP3，并在 NCM 元数据写入时提供支持。
+- 项目主页：https://ffmpeg.org/
+- 下载来源：https://www.gyan.dev/ffmpeg/builds/
+- 许可：GNU General Public License v3（该构建启用了 GPL 组件，如 libx264 等；本工具仅使用其音频转码与封装功能）
+- 许可全文：见 `licenses/FFMPEG_LICENSE.txt`
+- 对应源代码获取方式：https://ffmpeg.org/download.html 或 https://github.com/FFmpeg/FFmpeg/tree/n8.0.1
+- 说明：`bin/ffmpeg.exe` 为上述发行包中的未修改文件。
+
+## 使用提醒
+
+本工具只做本地格式转换，不提供任何音乐下载服务，也不绕过付费内容的获取环节。请仅转换您本人合法购买、下载或拥有使用权的音乐文件，并遵守相应音乐软件的服务条款与所在地法律；请勿传播侵权内容。
