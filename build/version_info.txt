@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 3, 0),
-    prodvers=(1, 0, 3, 0),
+    filevers=(1, 0, 4, 0),
+    prodvers=(1, 0, 4, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', '个人工具'),
           StringStruct('FileDescription', '转音频 - 音乐转 MP3 与视频转音频'),
-          StringStruct('FileVersion', '1.0.3'),
+          StringStruct('FileVersion', '1.0.4'),
           StringStruct('InternalName', 'MediaConverter'),
           StringStruct('LegalCopyright', '仅供个人合法使用；第三方组件许可见 licenses 文件夹'),
           StringStruct('OriginalFilename', '转音频.exe'),
           StringStruct('ProductName', '转音频'),
-          StringStruct('ProductVersion', '1.0.3')
+          StringStruct('ProductVersion', '1.0.4')
         ]
       )
     ]),

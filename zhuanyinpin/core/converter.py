@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 APP_NAME = "转音频"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 # 顺序很重要：更长的后缀（如 .kgm.flac）必须先匹配。
 ENCRYPTED_SUFFIXES: tuple[str, ...] = (
