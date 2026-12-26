@@ -1,6 +1,8 @@
 """设置窗口（常规设置、转换设置、字体与主题、关于）。"""
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import tkinter as tk
@@ -32,6 +34,34 @@ expose_theme_colors(globals())
 
 from .rendering import _pill_photo, draw_icon, draw_round_rect
 from .widgets import ModernCheck, PillButton, PillScrollbar, PillSelect, RoundedCard, RoundedEntry
+
+
+# ---------------------------------------------------------------------------
+# 窗口定位用到的 Win32 接口（按可见窗口矩形精确对齐，抵消标题栏与边框偏移）
+# ---------------------------------------------------------------------------
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.GetAncestor.restype = wintypes.HWND
+_user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+_user32.GetWindowRect.restype = wintypes.BOOL
+_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_user32.SetWindowPos.restype = wintypes.BOOL
+_user32.SetWindowPos.argtypes = [
+    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+]
+_GA_ROOT = 2
+_SWP_NOSIZE = 0x0001
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+
+
+def _visible_hwnd(widget: tk.Misc) -> int:
+    """返回控件所属的可见顶层窗口句柄（含标题栏的框架窗口）。"""
+    try:
+        hwnd = widget.winfo_id()
+    except tk.TclError:
+        return 0
+    root = _user32.GetAncestor(hwnd, _GA_ROOT)
+    return int(root or hwnd or 0)
 
 
 # ============================================================================
@@ -155,7 +185,40 @@ class SettingsDialog(tk.Toplevel):
         except tk.TclError:
             pass
         if not self._closed and self.winfo_exists():
+            self._refine_center()
+            self.after(200, self._refine_center)
             self.lift()
+
+    def _refine_center(self) -> None:
+        """窗口显示后按可见窗口矩形精确对齐，让设置窗口真正落在主窗口正中。"""
+        if self._closed or not self.winfo_exists():
+            return
+        try:
+            main_hwnd = _visible_hwnd(self.app.root)
+            dlg_hwnd = _visible_hwnd(self)
+            if not main_hwnd or not dlg_hwnd:
+                return
+            main_rect = wintypes.RECT()
+            dlg_rect = wintypes.RECT()
+            if not _user32.GetWindowRect(main_hwnd, ctypes.byref(main_rect)):
+                return
+            if not _user32.GetWindowRect(dlg_hwnd, ctypes.byref(dlg_rect)):
+                return
+            width = dlg_rect.right - dlg_rect.left
+            height = dlg_rect.bottom - dlg_rect.top
+            if width <= 0 or height <= 0:
+                return
+            x = main_rect.left + (main_rect.right - main_rect.left - width) // 2
+            y = main_rect.top + (main_rect.bottom - main_rect.top - height) // 2
+            left, top, right, bottom = self.app._work_area()
+            if right > left and bottom > top:
+                x = max(left, min(x, max(left, right - width)))
+                y = max(top, min(y, max(top, bottom - height)))
+            _user32.SetWindowPos(
+                dlg_hwnd, None, int(x), int(y), 0, 0, _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE,
+            )
+        except Exception:
+            pass
 
     def _initial_scroll_to_section(self, key: str) -> None:
         if self._closed:
@@ -174,14 +237,36 @@ class SettingsDialog(tk.Toplevel):
             pass
 
     def _center(self) -> None:
+        """把设置窗口定位到主窗口正中，同时保证整窗不会超出屏幕工作区。"""
         px = self.px
         left, top, right, bottom = self.app._work_area()
         work_w = (right - left) if right > left else self.winfo_screenwidth()
         work_h = (bottom - top) if bottom > top else self.winfo_screenheight()
         w = min(px(700), max(px(580), work_w - px(28)))
         h = min(px(640), max(px(560), work_h - px(64)))
-        x = left + max(0, (work_w - w) // 2)
-        y = top + max(0, (work_h - h - px(30)) // 2)
+        # 弹出位置固定在主窗口上：以主窗口中心为基准
+        x: int | None = None
+        y: int | None = None
+        try:
+            root = self.app.root
+            if root.winfo_exists() and root.winfo_viewable() and root.winfo_width() > 1:
+                x = int(root.winfo_rootx() + (root.winfo_width() - w) / 2)
+                y = int(root.winfo_rooty() + (root.winfo_height() - h) / 2)
+        except tk.TclError:
+            x = y = None
+        if x is None or y is None:
+            x = left + max(0, (work_w - w) // 2)
+            y = top + max(0, (work_h - h - px(30)) // 2)
+        # 仍然保证整窗可见
+        if right > left and bottom > top:
+            min_x, min_y = left, top
+            max_x, max_y = max(left, right - w), max(top, bottom - h)
+        else:
+            min_x = min_y = 0
+            max_x = max(0, self.winfo_screenwidth() - w)
+            max_y = max(0, self.winfo_screenheight() - h)
+        x = max(min_x, min(x, max_x))
+        y = max(min_y, min(y, max_y))
         self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _build(self) -> None:

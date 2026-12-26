@@ -60,8 +60,101 @@ def draw_round_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: floa
     )
 
 
-def draw_icon(canvas: tk.Canvas, kind: str, x: float, y: float, size: float, color: str, width: float) -> None:
-    """在 16x16 网格上绘制轻量线性图标。"""
+# ----------------------------------------------------------------------------
+# 图标造型定义：矢量（draw_icon）与位图（_icon_alpha_mask）两条渲染路径共用同一套几何，
+# 保证同一图标在菜单、按钮、徽章里形状完全一致。
+# ----------------------------------------------------------------------------
+_ICON_RING_R = 5.4            # help / info 外圈半径
+_ICON_DOT_R = 0.8             # help / info 圆点半径
+_HELP_HOOK = [
+    (5.85, 6.05), (6.15, 5.1), (6.95, 4.5), (8.0, 4.35), (9.05, 4.6),
+    (9.8, 5.4), (9.9, 6.45), (9.35, 7.25), (8.55, 7.8), (8.12, 8.45), (8.0, 9.55),
+]
+_HELP_DOT = (8.0, 11.3, _ICON_DOT_R, _ICON_DOT_R)     # cx, cy, rx, ry
+_INFO_STEM = ((8.0, 7.55), (8.0, 11.6))
+_INFO_DOT = (8.0, 5.1, _ICON_DOT_R, _ICON_DOT_R)
+_FILE_LINES = (((5.9, 8.5), (10.1, 8.5)), ((5.9, 10.9), (10.1, 10.9)))
+_HEART_POINTS = [
+    (8.0, 13.1), (4.4, 10.0), (2.6, 7.5), (2.5, 5.5), (3.5, 4.1),
+    (5.1, 3.7), (6.7, 4.3), (8.0, 5.7), (9.3, 4.3), (10.9, 3.7),
+    (12.5, 4.1), (13.5, 5.5), (13.4, 7.5), (11.6, 10.0),
+]
+_MESSAGE_BUBBLE = (2.4, 3.8, 13.6, 11.2, 2.2)   # x0, y0, x1, y1, 圆角半径
+_MESSAGE_TAIL = [(4.0, 10.6), (4.2, 13.7), (7.1, 10.6)]
+_MESSAGE_DOTS = (5.8, 8.0, 10.2)
+_MESSAGE_DOT_R = 0.85
+
+
+def _catmull_rom(points: list[tuple[float, float]], steps: int = 10,
+                 closed: bool = False) -> list[tuple[float, float]]:
+    """把控制点按 Catmull-Rom 样条加密成折线，两条渲染路径都用它得到同一条平滑曲线。"""
+    n = len(points)
+    if n < 3 or steps < 1:
+        return list(points)
+    out: list[tuple[float, float]] = []
+    segs = n if closed else n - 1
+    for i in range(segs):
+        if closed:
+            p0, p1, p2, p3 = points[(i - 1) % n], points[i], points[(i + 1) % n], points[(i + 2) % n]
+        else:
+            p0 = points[i - 1] if i > 0 else points[i]
+            p1 = points[i]
+            p2 = points[i + 1]
+            p3 = points[i + 2] if i + 2 < n else points[i + 1]
+        for s in range(steps):
+            t = s / steps
+            t2 = t * t
+            t3 = t2 * t
+            out.append((
+                0.5 * (2 * p1[0] + (p2[0] - p0[0]) * t
+                       + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2
+                       + (3 * p1[0] - p0[0] - 3 * p2[0] + p3[0]) * t3),
+                0.5 * (2 * p1[1] + (p2[1] - p0[1]) * t
+                       + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
+                       + (3 * p1[1] - p0[1] - 3 * p2[1] + p3[1]) * t3),
+            ))
+    if not closed:
+        out.append(points[-1])
+    return out
+
+
+def _flat_to_points(flat: list[float]) -> list[tuple[float, float]]:
+    """把 [x1, y1, x2, y2, ...] 形式的坐标序列转成点列表。"""
+    return [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
+
+
+def _prepare_polygon(points: list[tuple[float, float]]) -> list[tuple[float, float, float, float, float, float, float, float]]:
+    """预计算闭合多边形每条边的向量与长度，供逐像素距离计算复用。"""
+    segs: list[tuple[float, float, float, float, float, float, float, float]] = []
+    n = len(points)
+    for i in range(n):
+        ax, ay = points[i]
+        bx, by = points[(i + 1) % n]
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        segs.append((ax, ay, bx, by, dx, dy, l2, (1.0 / l2) if l2 > 1e-12 else 0.0))
+    return segs
+
+
+def _polygon_signed_distance(nx: float, ny: float,
+                             segs: list[tuple[float, float, float, float, float, float, float, float]]) -> float:
+    """点到闭合多边形边界的有符号距离（内部为负），用于填充图形的抗锯齿覆盖率。"""
+    inside = False
+    best = 1e9
+    for ax, ay, bx, by, dx, dy, l2, inv_l2 in segs:
+        if (ay > ny) != (by > ny) and nx < (bx - ax) * (ny - ay) / (by - ay) + ax:
+            inside = not inside
+        t = ((nx - ax) * dx + (ny - ay) * dy) * inv_l2
+        t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+        d = math.hypot(nx - (ax + t * dx), ny - (ay + t * dy))
+        if d < best:
+            best = d
+    return -best if inside else best
+
+
+def draw_icon(canvas: tk.Canvas, kind: str, x: float, y: float, size: float, color: str, width: float,
+              bg: str = "") -> None:
+    """在 16x16 网格上绘制轻量线性图标；bg 仅用于需要“镂空”的图标（如 message 的三个点）。"""
     u = size / 16.0
 
     def P(px_: float, py_: float) -> tuple[float, float]:
@@ -77,6 +170,24 @@ def draw_icon(canvas: tk.Canvas, kind: str, x: float, y: float, size: float, col
             coords, fill=color, width=width, capstyle=tk.ROUND, joinstyle=tk.ROUND,
         )
 
+    def poly(points: list[tuple[float, float]]) -> None:
+        flat: list[float] = []
+        for a, b in points:
+            flat.extend(P(a, b))
+        canvas.create_polygon(flat, fill=color, outline=color, width=width, joinstyle=tk.ROUND)
+
+    def ring() -> None:
+        canvas.create_oval(
+            *P(8.0 - _ICON_RING_R, 8.0 - _ICON_RING_R), *P(8.0 + _ICON_RING_R, 8.0 + _ICON_RING_R),
+            outline=color, width=width,
+        )
+
+    def dot(cx: float, cy: float, r: float, fill: str = "") -> None:
+        canvas.create_oval(*P(cx - r, cy - r), *P(cx + r, cy + r), fill=fill or color, outline=fill or color)
+
+    def oval(cx: float, cy: float, rx: float, ry: float) -> None:
+        canvas.create_oval(*P(cx - rx, cy - ry), *P(cx + rx, cy + ry), fill=color, outline=color)
+
     if kind == "plus":
         line([(8, 3.2), (8, 12.8)])
         line([(3.2, 8), (12.8, 8)])
@@ -85,12 +196,13 @@ def draw_icon(canvas: tk.Canvas, kind: str, x: float, y: float, size: float, col
     elif kind == "folder":
         line([(1.9, 12.4), (1.9, 3.7), (6.4, 3.7), (8.0, 5.6), (14.1, 5.6), (14.1, 12.4)], closed=True)
     elif kind == "file":
+        # 折角文档 + 两条正文线：与“使用说明 / 许可说明”语义一致，小尺寸下也读得出是文档
         line([(3.6, 13.4), (3.6, 2.8), (9.4, 2.8), (12.4, 5.8), (12.4, 13.4)], closed=True)
         line([(9.4, 2.8), (9.4, 5.8), (12.4, 5.8)])
+        for a, b in _FILE_LINES:
+            line([a, b])
     elif kind == "play":
-        pts = [P(5.2, 3.4), P(12.6, 8.0), P(5.2, 12.6)]
-        flat = [c for p in pts for c in p]
-        canvas.create_polygon(flat, fill=color, outline=color, width=width, joinstyle=tk.ROUND)
+        poly([(5.2, 3.4), (12.6, 8.0), (5.2, 12.6)])
     elif kind == "open":
         line([(8.8, 2.8), (13.2, 2.8), (13.2, 7.2)])
         line([(13.0, 3.0), (7.4, 8.6)])
@@ -109,15 +221,13 @@ def draw_icon(canvas: tk.Canvas, kind: str, x: float, y: float, size: float, col
         line(outer_pts, closed=True)
         canvas.create_oval(*P(cx - 1.75, cy - 1.75), *P(cx + 1.75, cy + 1.75), outline=color, width=width)
     elif kind == "note":
-        # 双音符
-        canvas.create_oval(*P(2.4, 9.8), *P(6.6, 13.2), fill=color, outline=color)
-        canvas.create_oval(*P(7.8, 8.6), *P(12.0, 12.0), fill=color, outline=color)
+        # 双音符：符头为椭圆，与位图蒙版路径保持一致
+        oval(4.5, 11.5, 2.1, 1.7)
+        oval(9.9, 10.3, 2.1, 1.7)
         line([(5.7, 11.2), (5.7, 4.2), (11.1, 3.2), (11.1, 10.0)])
-        line([(5.7, 4.2), (11.1, 3.2)])
     elif kind == "video":
         line([(2.2, 12.8), (2.2, 3.2), (13.8, 3.2), (13.8, 12.8)], closed=True)
-        pts = [P(6.6, 5.6), P(10.8, 8.0), P(6.6, 10.4)]
-        canvas.create_polygon([c for p in pts for c in p], fill=color, outline=color, width=width)
+        poly([(6.6, 5.6), (10.8, 8.0), (6.6, 10.4)])
     elif kind == "panel":
         line([(3.0, 2.8), (13.0, 2.8), (13.0, 13.2), (3.0, 13.2)], closed=True)
         line([(7.2, 2.8), (7.2, 13.2)])
@@ -125,37 +235,35 @@ def draw_icon(canvas: tk.Canvas, kind: str, x: float, y: float, size: float, col
         line([(3.2, 13.0), (8.0, 3.0), (12.8, 13.0)])
         line([(5.2, 9.4), (10.8, 9.4)])
     elif kind == "help":
-        canvas.create_oval(*P(2.8, 2.8), *P(13.2, 13.2), outline=color, width=width)
-        line([
-            (6.2, 6.2), (6.7, 5.1), (8.0, 4.5), (9.4, 5.0),
-            (9.8, 6.3), (8.8, 7.5), (8.0, 8.3), (8.0, 9.4),
-        ])
-        canvas.create_oval(*P(7.35, 10.7), *P(8.65, 12.0), fill=color, outline=color)
+        # 圆圈 + 平滑问号钩 + 圆点：钩子用 Catmull-Rom 加密折线，与位图路径完全同形
+        ring()
+        line(_catmull_rom(_HELP_HOOK, steps=10))
+        dot(_HELP_DOT[0], _HELP_DOT[1], _HELP_DOT[2])
     elif kind == "info":
-        canvas.create_oval(*P(2.8, 2.8), *P(13.2, 13.2), outline=color, width=width)
-        line([(8.0, 7.4), (8.0, 11.4)])
-        canvas.create_oval(*P(7.35, 5.1), *P(8.65, 6.4), fill=color, outline=color)
+        # 圆圈 + 竖线 + 圆点：与问号图标保持同样的圆圈与圆点尺寸
+        ring()
+        line([_INFO_STEM[0], _INFO_STEM[1]])
+        dot(_INFO_DOT[0], _INFO_DOT[1], _INFO_DOT[2])
     elif kind == "heart":
-        pts = [
-            (8.0, 13.1), (4.4, 10.0), (2.6, 7.5), (2.5, 5.5), (3.5, 4.1),
-            (5.1, 3.7), (6.7, 4.3), (8.0, 5.7), (9.3, 4.3), (10.9, 3.7),
-            (12.5, 4.1), (13.5, 5.5), (13.4, 7.5), (11.6, 10.0),
-        ]
-        coords = [c for p in pts for c in P(*p)]
-        canvas.create_line(
-            *(coords + coords[:2]), fill=color, width=width,
-            capstyle=tk.ROUND, joinstyle=tk.ROUND, smooth=True, splinesteps=14,
-        )
+        poly(_catmull_rom(_HEART_POINTS, steps=8, closed=True))
     elif kind == "message":
-        line([(2.5, 4.2), (13.5, 4.2), (13.5, 11.0), (7.0, 11.0), (4.2, 13.2), (4.2, 11.0), (2.5, 11.0)], closed=True)
-        for cx in (5.8, 8.0, 10.2):
-            canvas.create_oval(*P(cx - 0.55, 7.45), *P(cx + 0.55, 8.55), fill=color, outline=color)
+        if bg:
+            x0, y0, x1, y1, r = _MESSAGE_BUBBLE
+            poly(_flat_to_points(rounded_rect_points(x0, y0, x1, y1, r)))
+            poly(_MESSAGE_TAIL)
+            for cx in _MESSAGE_DOTS:
+                dot(cx, 7.4, _MESSAGE_DOT_R, fill=bg)
+        else:
+            line([(2.5, 4.2), (13.5, 4.2), (13.5, 11.0), (7.0, 11.0), (4.2, 13.2), (4.2, 11.0), (2.5, 11.0)], closed=True)
+            for cx in _MESSAGE_DOTS:
+                dot(cx, 8.0, 0.55)
 
 
 # ---------------------------------------------------------------- 抗锯齿胶囊按钮渲染
 _PILL_PHOTO_CACHE: dict[tuple, tk.PhotoImage] = {}
 _CORNER_PHOTO_CACHE: dict[tuple, tk.PhotoImage] = {}
 _ICON_MASK_CACHE: dict[tuple, list[list[float]]] = {}
+_ICON_PHOTO_CACHE: dict[tuple, tk.PhotoImage] = {}
 _COLOR_RGB_CACHE: dict[str, tuple[int, int, int]] = {}
 
 
@@ -179,204 +287,8 @@ def _color_rgb(canvas: tk.Canvas, color: str) -> tuple[int, int, int]:
     return rgb
 
 
-def _icon_alpha_mask(kind: str, size: int, stroke: float) -> list[list[float]]:
-    """把线性图标按 4x4 超采样栅格化为抗锯齿覆盖率蒙版。"""
-    key = (kind, int(size), round(float(stroke), 2))
-    cached = _ICON_MASK_CACHE.get(key)
-    if cached is not None:
-        return cached
-    size = max(1, int(size))
-    u = size / 16.0
-    half = (stroke / 2.0) / u
-    def _raster_custom(hit_fn, ss: int = 4) -> list[list[float]]:
-        """用 ss×ss 超采样把命中判断函数栅格化为 0~1 覆盖率二维数组。"""
-        inv_count = 1.0 / (ss * ss)
-        mask: list[list[float]] = []
-        for py in range(size):
-            row: list[float] = []
-            for px in range(size):
-                hits = 0
-                for sy in range(ss):
-                    ny = (py + (sy + 0.5) / ss) / u
-                    for sx in range(ss):
-                        nx = (px + (sx + 0.5) / ss) / u
-                        if hit_fn(nx, ny):
-                            hits += 1
-                row.append(hits * inv_count)
-            mask.append(row)
-        return mask
-
-    if kind == "gear":
-        # 线性空心齿轮：六瓣圆润外轮廓 + 中心圆环，与设置入口参考图标一致
-        def gear_hit(nx: float, ny: float) -> bool:
-            dx, dy = nx - 8.0, ny - 8.0
-            r = math.hypot(dx, dy)
-            if r < 1.18:
-                return False
-            if r <= 2.32:
-                return True
-            if r > 6.2:
-                return False
-            ang = math.atan2(dy, dx)
-            outer = 5.35 + 0.78 * math.cos(6.0 * (ang - math.pi / 6.0))
-            return (outer - 1.45) <= r <= outer
-
-        mask = _raster_custom(gear_hit)
-        _ICON_MASK_CACHE[key] = mask
-        return mask
-    if kind == "heart":
-        def heart_hit(nx: float, ny: float) -> bool:
-            x = (nx - 8.0) / 4.65
-            y = -(ny - 8.35) / 4.65
-            return (x * x + y * y - 1.0) ** 3 - x * x * (y ** 3) <= 0.0
-
-        mask = _raster_custom(heart_hit, ss=8)
-        _ICON_MASK_CACHE[key] = mask
-        return mask
-    if kind == "check":
-        # 对勾使用解析式距离场抗锯齿：每条边都能得到连续覆盖率，斜线不会出现像素阶梯。
-        segs = ((3.0, 8.15, 6.4, 11.5), (6.4, 11.5, 13.0, 4.3))
-        hypot = math.hypot
-        inv_px = 1.0 / u
-        mask: list[list[float]] = []
-        for py in range(size):
-            row: list[float] = []
-            ny = (py + 0.5) * inv_px
-            for px in range(size):
-                nx = (px + 0.5) * inv_px
-                best = 1e9
-                for x1, y1, x2, y2 in segs:
-                    dx, dy = x2 - x1, y2 - y1
-                    l2 = dx * dx + dy * dy
-                    t = ((nx - x1) * dx + (ny - y1) * dy) / l2 if l2 > 1e-9 else 0.0
-                    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
-                    d = hypot(nx - (x1 + t * dx), ny - (y1 + t * dy))
-                    if d < best:
-                        best = d
-                cov = 0.5 + (half - best) * u
-                row.append(0.0 if cov <= 0.0 else (1.0 if cov >= 1.0 else cov))
-            mask.append(row)
-        _ICON_MASK_CACHE[key] = mask
-        return mask
-    if kind == "message":
-        def message_hit(nx: float, ny: float) -> bool:
-            x0, y0, x1, y1, r = 2.4, 3.8, 13.6, 11.2, 2.2
-            if x0 <= nx <= x1 and y0 <= ny <= y1:
-                cx = min(max(nx, x0 + r), x1 - r)
-                cy = min(max(ny, y0 + r), y1 - r)
-                in_bubble = (nx - cx) ** 2 + (ny - cy) ** 2 <= r * r
-            else:
-                in_bubble = False
-            # 左下角气泡尾巴
-            ax, ay = 4.0, 10.6
-            bx, by = 4.2, 13.7
-            cx_, cy_ = 7.1, 10.6
-            d1 = (nx - bx) * (ay - by) - (ax - bx) * (ny - by)
-            d2 = (nx - cx_) * (by - cy_) - (bx - cx_) * (ny - cy_)
-            d3 = (nx - ax) * (cy_ - ay) - (cx_ - ax) * (ny - ay)
-            in_tail = (d1 >= 0 and d2 >= 0 and d3 >= 0) or (d1 <= 0 and d2 <= 0 and d3 <= 0)
-            if not (in_bubble or in_tail):
-                return False
-            for dx in (5.8, 8.0, 10.2):
-                if (nx - dx) ** 2 + (ny - 7.4) ** 2 <= 0.85 ** 2:
-                    return False
-            return True
-
-        mask = _raster_custom(message_hit, ss=8)
-        _ICON_MASK_CACHE[key] = mask
-        return mask
-    raw_segments: list[tuple[float, float, float, float]] = []
-    rings: list[tuple[float, float, float]] = []
-    ellipses: list[tuple[float, float, float, float]] = []
-    triangle: tuple[tuple[float, float], ...] | None = None
-
-    def add_path(points: list[tuple[float, float]], closed: bool = False) -> None:
-        pts = list(points)
-        if closed:
-            pts.append(pts[0])
-        for a, b in zip(pts, pts[1:]):
-            raw_segments.append((a[0], a[1], b[0], b[1]))
-
-    if kind == "plus":
-        add_path([(8, 3.2), (8, 12.8)])
-        add_path([(3.2, 8), (12.8, 8)])
-    elif kind == "folder":
-        add_path([(1.9, 12.4), (1.9, 3.7), (6.4, 3.7), (8.0, 5.6), (14.1, 5.6), (14.1, 12.4)], closed=True)
-    elif kind == "file":
-        add_path([(3.6, 13.4), (3.6, 2.8), (9.4, 2.8), (12.4, 5.8), (12.4, 13.4)], closed=True)
-        add_path([(9.4, 2.8), (9.4, 5.8), (12.4, 5.8)])
-    elif kind == "play":
-        triangle = ((5.2, 3.4), (12.6, 8.0), (5.2, 12.6))
-    elif kind == "open":
-        add_path([(8.8, 2.8), (13.2, 2.8), (13.2, 7.2)])
-        add_path([(13.0, 3.0), (7.4, 8.6)])
-        add_path([(11.0, 9.4), (11.0, 13.0), (3.0, 13.0), (3.0, 5.0), (6.6, 5.0)])
-    elif kind == "x":
-        add_path([(4.2, 4.2), (11.8, 11.8)])
-        add_path([(11.8, 4.2), (4.2, 11.8)])
-    elif kind == "gear":
-        for i in range(8):
-            ang = math.radians(i * 45.0)
-            add_path([(8 + 4.4 * math.cos(ang), 8 + 4.4 * math.sin(ang)),
-                      (8 + 6.6 * math.cos(ang), 8 + 6.6 * math.sin(ang))])
-        rings.append((8.0, 8.0, 3.4))
-    elif kind == "note":
-        ellipses.append((4.5, 11.5, 2.1, 1.7))
-        ellipses.append((9.9, 10.3, 2.1, 1.7))
-        add_path([(5.7, 11.2), (5.7, 4.2), (11.1, 3.2), (11.1, 10.0)])
-    elif kind == "info":
-        rings.append((8.0, 8.0, 5.2))
-        add_path([(8.0, 7.4), (8.0, 11.4)])
-        ellipses.append((8.0, 5.75, 0.65, 0.65))
-    elif kind == "video":
-        add_path([(2.2, 12.8), (2.2, 3.2), (13.8, 3.2), (13.8, 12.8)], closed=True)
-        triangle = ((6.6, 5.6), (10.8, 8.0), (6.6, 10.4))
-    elif kind == "panel":
-        add_path([(3.0, 2.8), (13.0, 2.8), (13.0, 13.2), (3.0, 13.2)], closed=True)
-        add_path([(7.2, 2.8), (7.2, 13.2)])
-    elif kind == "text":
-        add_path([(3.2, 13.0), (8.0, 3.0), (12.8, 13.0)])
-        add_path([(5.2, 9.4), (10.8, 9.4)])
-
-    segments: list[tuple[float, float, float, float, float]] = []
-    for x1, y1, x2, y2 in raw_segments:
-        dx, dy = x2 - x1, y2 - y1
-        l2 = dx * dx + dy * dy
-        segments.append((x1, y1, dx, dy, l2, (1.0 / l2) if l2 > 1e-9 else 0.0))
-
-    def inside_triangle(nx: float, ny: float) -> bool:
-        if triangle is None:
-            return False
-        (ax, ay), (bx, by), (cx, cy) = triangle
-        d1 = (nx - bx) * (ay - by) - (ax - bx) * (ny - by)
-        d2 = (nx - cx) * (by - cy) - (bx - cx) * (ny - cy)
-        d3 = (nx - ax) * (cy - ay) - (cx - ax) * (ny - ay)
-        has_neg = d1 < 0 or d2 < 0 or d3 < 0
-        has_pos = d1 > 0 or d2 > 0 or d3 > 0
-        return not (has_neg and has_pos)
-
-    def hit(nx: float, ny: float) -> bool:
-        for x1, y1, dx, dy, l2, inv_l2 in segments:
-            if l2 <= 1e-9:
-                dist = math.hypot(nx - x1, ny - y1)
-            else:
-                t = ((nx - x1) * dx + (ny - y1) * dy) * inv_l2
-                if t < 0.0:
-                    t = 0.0
-                elif t > 1.0:
-                    t = 1.0
-                dist = math.hypot(nx - (x1 + t * dx), ny - (y1 + t * dy))
-            if dist <= half:
-                return True
-        for cx, cy, r in rings:
-            if abs(math.hypot(nx - cx, ny - cy) - r) <= half:
-                return True
-        for cx, cy, rx, ry in ellipses:
-            if ((nx - cx) / rx) ** 2 + ((ny - cy) / ry) ** 2 <= 1.0:
-                return True
-        return inside_triangle(nx, ny)
-
-    ss = 4
+def _raster_supersampled(hit_fn, size: int, u: float, ss: int = 4) -> list[list[float]]:
+    """用 ss×ss 超采样把命中判断函数栅格化为 0~1 覆盖率二维数组（仅用于不适合距离场的造型）。"""
     inv_count = 1.0 / (ss * ss)
     mask: list[list[float]] = []
     for py in range(size):
@@ -387,9 +299,163 @@ def _icon_alpha_mask(kind: str, size: int, stroke: float) -> list[list[float]]:
                 ny = (py + (sy + 0.5) / ss) / u
                 for sx in range(ss):
                     nx = (px + (sx + 0.5) / ss) / u
-                    if hit(nx, ny):
+                    if hit_fn(nx, ny):
                         hits += 1
             row.append(hits * inv_count)
+        mask.append(row)
+    return mask
+
+
+def _icon_alpha_mask(kind: str, size: int, stroke: float) -> list[list[float]]:
+    """把线性图标按解析距离场栅格化为抗锯齿覆盖率蒙版，造型与 draw_icon 完全一致。
+
+    描边（线段/圆环）用连续距离求覆盖率，斜线与圆弧不会出现像素阶梯；填充图形（椭圆、
+    多边形）用有符号距离近似，比 4x4 超采样更平滑，也省掉逐像素 16 次命中判断。
+    """
+    key = (kind, int(size), round(float(stroke), 2))
+    cached = _ICON_MASK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    size = max(1, int(size))
+    u = size / 16.0
+    half = (stroke / 2.0) / u
+    hypot = math.hypot
+
+    if kind == "gear":
+        # 线性空心齿轮：六瓣圆润外轮廓 + 中心圆环（齿形按极坐标判断，保留超采样）
+        def gear_hit(nx: float, ny: float) -> bool:
+            dx, dy = nx - 8.0, ny - 8.0
+            r = hypot(dx, dy)
+            if r < 1.18:
+                return False
+            if r <= 2.32:
+                return True
+            if r > 6.2:
+                return False
+            ang = math.atan2(dy, dx)
+            outer = 5.35 + 0.78 * math.cos(6.0 * (ang - math.pi / 6.0))
+            return (outer - 1.45) <= r <= outer
+
+        mask = _raster_supersampled(gear_hit, size, u, ss=6)
+        _ICON_MASK_CACHE[key] = mask
+        return mask
+
+    strokes: list[tuple[float, float, float, float, float, float]] = []
+    rings: list[tuple[float, float, float]] = []
+    ellipses: list[tuple[float, float, float, float]] = []
+    polys: list[list[tuple[float, float, float, float, float, float, float, float]]] = []
+    knockouts: list[tuple[float, float, float, float]] = []
+
+    def add_path(points: list[tuple[float, float]], closed: bool = False) -> None:
+        pts = list(points)
+        if closed:
+            pts.append(pts[0])
+        for a, b in zip(pts, pts[1:]):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            l2 = dx * dx + dy * dy
+            strokes.append((a[0], a[1], dx, dy, l2, (1.0 / l2) if l2 > 1e-9 else 0.0))
+
+    def add_poly(points: list[tuple[float, float]]) -> None:
+        polys.append(_prepare_polygon(points))
+
+    if kind == "plus":
+        add_path([(8, 3.2), (8, 12.8)])
+        add_path([(3.2, 8), (12.8, 8)])
+    elif kind == "check":
+        add_path([(3.0, 8.15), (6.4, 11.5), (13.0, 4.3)])
+    elif kind == "folder":
+        add_path([(1.9, 12.4), (1.9, 3.7), (6.4, 3.7), (8.0, 5.6), (14.1, 5.6), (14.1, 12.4)], closed=True)
+    elif kind == "file":
+        # 折角文档 + 两条正文线，与 draw_icon 的 file 完全一致
+        add_path([(3.6, 13.4), (3.6, 2.8), (9.4, 2.8), (12.4, 5.8), (12.4, 13.4)], closed=True)
+        add_path([(9.4, 2.8), (9.4, 5.8), (12.4, 5.8)])
+        for a, b in _FILE_LINES:
+            add_path([a, b])
+    elif kind == "play":
+        add_poly([(5.2, 3.4), (12.6, 8.0), (5.2, 12.6)])
+    elif kind == "open":
+        add_path([(8.8, 2.8), (13.2, 2.8), (13.2, 7.2)])
+        add_path([(13.0, 3.0), (7.4, 8.6)])
+        add_path([(11.0, 9.4), (11.0, 13.0), (3.0, 13.0), (3.0, 5.0), (6.6, 5.0)])
+    elif kind == "x":
+        add_path([(4.2, 4.2), (11.8, 11.8)])
+        add_path([(11.8, 4.2), (4.2, 11.8)])
+    elif kind == "note":
+        ellipses.append((4.5, 11.5, 2.1, 1.7))
+        ellipses.append((9.9, 10.3, 2.1, 1.7))
+        add_path([(5.7, 11.2), (5.7, 4.2), (11.1, 3.2), (11.1, 10.0)])
+    elif kind == "help":
+        rings.append((8.0, 8.0, _ICON_RING_R))
+        add_path(_catmull_rom(_HELP_HOOK, steps=10))
+        ellipses.append(_HELP_DOT)
+    elif kind == "info":
+        rings.append((8.0, 8.0, _ICON_RING_R))
+        add_path([_INFO_STEM[0], _INFO_STEM[1]])
+        ellipses.append(_INFO_DOT)
+    elif kind == "heart":
+        add_poly(_catmull_rom(_HEART_POINTS, steps=8, closed=True))
+    elif kind == "message":
+        x0, y0, x1, y1, r = _MESSAGE_BUBBLE
+        add_poly(_flat_to_points(rounded_rect_points(x0, y0, x1, y1, r)))
+        add_poly(_MESSAGE_TAIL)
+        for cx in _MESSAGE_DOTS:
+            knockouts.append((cx, 7.4, _MESSAGE_DOT_R, _MESSAGE_DOT_R))
+    elif kind == "video":
+        add_path([(2.2, 12.8), (2.2, 3.2), (13.8, 3.2), (13.8, 12.8)], closed=True)
+        add_poly([(6.6, 5.6), (10.8, 8.0), (6.6, 10.4)])
+    elif kind == "panel":
+        add_path([(3.0, 2.8), (13.0, 2.8), (13.0, 13.2), (3.0, 13.2)], closed=True)
+        add_path([(7.2, 2.8), (7.2, 13.2)])
+    elif kind == "text":
+        add_path([(3.2, 13.0), (8.0, 3.0), (12.8, 13.0)])
+        add_path([(5.2, 9.4), (10.8, 9.4)])
+
+    def stroke_cov(nx: float, ny: float) -> float:
+        dmin = 1e9
+        for x1, y1, dx, dy, l2, inv_l2 in strokes:
+            t = ((nx - x1) * dx + (ny - y1) * dy) * inv_l2
+            t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+            d = hypot(nx - (x1 + t * dx), ny - (y1 + t * dy))
+            if d < dmin:
+                dmin = d
+        for cx, cy, r in rings:
+            d = abs(hypot(nx - cx, ny - cy) - r)
+            if d < dmin:
+                dmin = d
+        return 0.5 + (half - dmin) * u if dmin < 1e8 else 0.0
+
+    def ellipse_cov(nx: float, ny: float, cx: float, cy: float, rx: float, ry: float) -> float:
+        """填充椭圆的一阶有符号距离近似（内部为负），用于连续覆盖率。"""
+        gx = (nx - cx) / (rx * rx)
+        gy = (ny - cy) / (ry * ry)
+        grad = hypot(gx, gy)
+        if grad <= 1e-9:
+            return 1.0
+        k = hypot((nx - cx) / rx, (ny - cy) / ry)
+        return 0.5 - ((k - 1.0) * k / grad) * u
+
+    has_stroke = bool(strokes or rings)
+    inv_u = 1.0 / u
+    mask: list[list[float]] = []
+    for py in range(size):
+        ny = (py + 0.5) * inv_u
+        row: list[float] = []
+        for px in range(size):
+            nx = (px + 0.5) * inv_u
+            cov = stroke_cov(nx, ny) if has_stroke else 0.0
+            for cx, cy, rx, ry in ellipses:
+                c = ellipse_cov(nx, ny, cx, cy, rx, ry)
+                if c > cov:
+                    cov = c
+            for segs in polys:
+                c = 0.5 - _polygon_signed_distance(nx, ny, segs) * u
+                if c > cov:
+                    cov = c
+            for cx, cy, rx, ry in knockouts:
+                c = 1.0 - ellipse_cov(nx, ny, cx, cy, rx, ry)
+                if c < cov:
+                    cov = c
+            row.append(0.0 if cov <= 0.0 else (1.0 if cov >= 1.0 else cov))
         mask.append(row)
     _ICON_MASK_CACHE[key] = mask
     return mask
@@ -714,6 +780,29 @@ def _pill_photo(canvas: tk.Canvas, w: int, h: int, *, fill: str, border: str, bg
     if len(_PILL_PHOTO_CACHE) > 512:
         _PILL_PHOTO_CACHE.clear()
     _PILL_PHOTO_CACHE[key] = photo
+    return photo
+
+
+def _icon_photo(canvas: tk.Canvas, kind: str, size: int, color: str, bg: str,
+                stroke: float = 1.5) -> tk.PhotoImage:
+    """生成并缓存「纯色背景 + 抗锯齿图标」位图，造型与胶囊按钮 / 设置内图标完全一致。
+
+    菜单等直接画在 Canvas 上的图标过去用矢量线条绘制，而 Tk 线条不做抗锯齿，斜线与圆弧会出现
+    像素阶梯；这里改走与 PillButton 相同的解析距离场蒙版，边缘平滑、形状不变。
+    """
+    size = max(1, int(size))
+    key = (id(canvas.tk), kind, size, color, bg, round(float(stroke), 2))
+    cached = _ICON_PHOTO_CACHE.get(key)
+    if cached is not None:
+        return cached
+    mask = _icon_alpha_mask(kind, size, stroke)
+    pixels = bytearray(bytes(_color_rgb(canvas, bg)) * (size * size))
+    _blend_icon_mask(pixels, size, size, 0, 0, mask, _color_rgb(canvas, color))
+    png = _encode_png_rgb(size, size, pixels)
+    photo = tk.PhotoImage(master=canvas, data=base64.b64encode(png).decode("ascii"))
+    if len(_ICON_PHOTO_CACHE) > 512:
+        _ICON_PHOTO_CACHE.clear()
+    _ICON_PHOTO_CACHE[key] = photo
     return photo
 
 

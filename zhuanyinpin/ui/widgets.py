@@ -17,6 +17,7 @@ expose_theme_colors(globals())
 
 from .rendering import (
     _icon_alpha_mask,
+    _icon_photo,
     _pill_photo,
     draw_icon,
     draw_round_rect,
@@ -671,12 +672,14 @@ class RoundedMenu(tk.Toplevel):
         self._follow_after: str | None = None
         self._focus_after: str | None = None
         self._topmost_after: str | None = None
+        self._poll_after: str | None = None
+        self._last_anchor_key: tuple[int, int, int, int] | None = None
         self._bound: list[tuple[tk.Misc, str, str]] = []
         self._font = font_factory(12.0, "normal")
         self._font_obj = tkfont.Font(font=self._font)
         self._outer_pad = px(5)
         self._row_h = px(35)
-        self._icon_size = px(15)
+        self._icon_size = px(16)
         self._icon_gap = px(9)
         self._icon_x = self._outer_pad + px(11)
         self._text_x = self._icon_x + self._icon_size + self._icon_gap
@@ -737,6 +740,7 @@ class RoundedMenu(tk.Toplevel):
         return self._anchor
 
     def _position_near(self, anchor: tk.Widget, placement: str) -> tuple[int, int] | None:
+        """按锚点控件计算菜单位置：始终贴靠按钮，放不下时换到另一侧而不是脱离按钮。"""
         px = self._px
         try:
             if not anchor.winfo_exists() or not anchor.winfo_viewable():
@@ -749,12 +753,70 @@ class RoundedMenu(tk.Toplevel):
             return None
         above = placement.startswith("above")
         right_aligned = placement.endswith("right")
-        x = (ax + aw - self._menu_w) if right_aligned else ax
-        y = (ay - self._menu_h - px(6)) if above else (ay + ah + px(5))
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        x = max(px(6), min(int(round(x)), sw - self._menu_w - px(6)))
-        y = max(px(6), min(int(round(y)), sh - self._menu_h - px(6)))
+        margin = px(6)
+        gap = px(6)
+
+        # 垂直方向：优先按指定方向贴靠按钮，放不下时翻到另一侧
+        if above:
+            y = ay - self._menu_h - gap
+            if y < margin:
+                y = ay + ah + px(5)
+        else:
+            y = ay + ah + px(5)
+            if y + self._menu_h > sh - margin:
+                y = ay - self._menu_h - gap
+        # 两侧都放不下时才退回屏幕内
+        y = max(margin, min(int(round(y)), sh - self._menu_h - margin))
+
+        # 水平方向：保持与按钮的贴靠关系，放不下时改为与按钮另一侧对齐
+        if right_aligned:
+            x = ax + aw - self._menu_w
+            if x < margin:
+                x = ax
+        else:
+            x = ax
+            if x + self._menu_w > sw - margin:
+                x = ax + aw - self._menu_w
+        x = max(margin, min(int(round(x)), sw - self._menu_w - margin))
         return x, y
+
+    def _anchor_key(self) -> tuple[int, int, int, int] | None:
+        """读取锚点控件当前的屏幕位置与尺寸，用于判断是否需要重新贴靠。"""
+        anchor = self._anchor
+        if anchor is None:
+            return None
+        try:
+            if not anchor.winfo_exists() or not anchor.winfo_viewable():
+                return None
+            return (
+                int(anchor.winfo_rootx()), int(anchor.winfo_rooty()),
+                int(anchor.winfo_width()), int(anchor.winfo_height()),
+            )
+        except tk.TclError:
+            return None
+
+    def _start_anchor_poll(self) -> None:
+        """启动锚点跟随轮询：按钮位置变化时立即重新贴靠，保证菜单与按钮强绑定。"""
+        if self._closed or self._poll_after is not None:
+            return
+        try:
+            self._poll_after = self.after(120, self._poll_anchor)
+        except tk.TclError:
+            pass
+
+    def _poll_anchor(self) -> None:
+        self._poll_after = None
+        if self._closed:
+            return
+        key = self._anchor_key()
+        if key is None:
+            self.close()
+            return
+        if key != self._last_anchor_key:
+            self._last_anchor_key = key
+            self._reposition()
+        self._start_anchor_poll()
 
     def show_near(self, anchor: tk.Widget, placement: str = "below") -> None:
         """在锚点控件附近显示菜单，并安装跟随移动与失焦关闭绑定。"""
@@ -776,6 +838,8 @@ class RoundedMenu(tk.Toplevel):
         self.focus_force()
         self._activate()
         self._install_follow_bindings()
+        self._last_anchor_key = self._anchor_key()
+        self._start_anchor_poll()
 
     def _install_follow_bindings(self) -> None:
         parent = self._parent_toplevel
@@ -941,7 +1005,16 @@ class RoundedMenu(tk.Toplevel):
             icon_y = (row["y0"] + row["y1"] - self._icon_size) / 2.0
             icon_color = TEXT if hovered else MUTED_ICON
             text_color = TEXT if hovered else TEXT_SOFT
-            draw_icon(c, row["icon"], icon_x, icon_y, self._icon_size, icon_color, max(1.4, self._px(1.5)))
+            icon_stroke = max(1.5, self._px(1.6))
+            # 与胶囊按钮、设置内图标走同一条抗锯齿蒙版路径，避免矢量线条的像素阶梯
+            try:
+                icon_photo = _icon_photo(
+                    c, row["icon"], self._icon_size, icon_color,
+                    HOVER_BG if hovered else CARD, icon_stroke,
+                )
+                c.create_image(int(round(icon_x)), int(round(icon_y)), anchor="nw", image=icon_photo)
+            except Exception:
+                draw_icon(c, row["icon"], icon_x, icon_y, self._icon_size, icon_color, icon_stroke)
             c.create_text(
                 self._text_x, (row["y0"] + row["y1"]) / 2.0,
                 text=row["label"], anchor="w", fill=text_color, font=self._font,
@@ -1015,7 +1088,7 @@ class RoundedMenu(tk.Toplevel):
         if self._closed:
             return
         self._closed = True
-        for attr in ("_follow_after", "_focus_after", "_topmost_after"):
+        for attr in ("_follow_after", "_focus_after", "_topmost_after", "_poll_after"):
             after_id = getattr(self, attr, None)
             setattr(self, attr, None)
             if after_id is not None:
@@ -1152,6 +1225,9 @@ class PillSelectPopup(tk.Toplevel):
             return None
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         x = ax
+        if x + self._menu_w > sw - px(6):
+            # 右侧放不下时改为与按钮右边缘对齐，保持面板与按钮贴靠
+            x = ax + aw - self._menu_w
         below_y = ay + ah + self._gap
         above_y = ay - self._gap - self._menu_h
         if below_y + self._menu_h <= sh - px(8):

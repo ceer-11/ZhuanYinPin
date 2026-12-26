@@ -84,6 +84,7 @@ from .rendering import (
 from .widgets import PillButton, RoundedCard, RoundedMenu, RoundedProgress, SidebarButton
 from .settings_dialog import SettingsDialog
 from .dialogs import DonateDialog, FeedbackDialog, NoticesDialog, build_help_html_page
+from ..system.dragdrop import install_file_drop
 from ..system.tray import SystemTray
 from .video_panel import VideoPanel
 
@@ -224,6 +225,7 @@ class MusicToMp3App:
         self._configure_styles()
         self._build_ui()
         self._bind_events()
+        self._install_file_drop()
         self._refresh_tool_status()
         self.output_var.trace_add("write", lambda *_: self._on_output_changed())
         self.root.after(60, self._apply_window_theme)
@@ -244,6 +246,29 @@ class MusicToMp3App:
         self.add_paths(paths)
         if self._auto_start and self.items:
             self.root.after(260, self.start_conversion)
+
+    def _install_file_drop(self) -> None:
+        """注册窗口文件拖放：把文件或文件夹直接拖到窗口即可加入任务列表。"""
+
+        def apply() -> None:
+            try:
+                install_file_drop(self.root, self._on_files_dropped)
+            except Exception:
+                pass
+
+        apply()
+        # 窗口映射（首次显示、从最小化恢复）时 Tk 可能重设窗口过程，这里再挂一次确保生效
+        self.root.bind("<Map>", lambda _event: apply(), add="+")
+        self.root.after(500, apply)
+
+    def _on_files_dropped(self, paths: list[str]) -> None:
+        """处理拖入的路径：按当前功能页路由到音乐或视频任务列表。"""
+        if not paths:
+            return
+        if getattr(self, "active_feature", "music") == "video" and hasattr(self, "video_page"):
+            self.video_page.add_paths(paths)
+        else:
+            self.add_paths(paths)
 
     # ------------------------------------------------------------------ 初始化
 
