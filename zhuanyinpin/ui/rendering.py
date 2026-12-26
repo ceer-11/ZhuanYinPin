@@ -234,6 +234,11 @@ def draw_icon(canvas: tk.Canvas, kind: str, x: float, y: float, size: float, col
     elif kind == "text":
         line([(3.2, 13.0), (8.0, 3.0), (12.8, 13.0)])
         line([(5.2, 9.4), (10.8, 9.4)])
+    elif kind == "code":
+        # 源码/仓库：左右尖括号 + 中间斜杠，小尺寸下依然读得出是「代码」
+        line([(6.2, 4.8), (2.9, 8.0), (6.2, 11.2)])
+        line([(9.8, 4.8), (13.1, 8.0), (9.8, 11.2)])
+        line([(9.1, 3.4), (6.9, 12.6)])
     elif kind == "help":
         # 圆圈 + 平滑问号钩 + 圆点：钩子用 Catmull-Rom 加密折线，与位图路径完全同形
         ring()
@@ -409,6 +414,11 @@ def _icon_alpha_mask(kind: str, size: int, stroke: float) -> list[list[float]]:
     elif kind == "text":
         add_path([(3.2, 13.0), (8.0, 3.0), (12.8, 13.0)])
         add_path([(5.2, 9.4), (10.8, 9.4)])
+    elif kind == "code":
+        # 与 draw_icon 的 code 完全一致：左右尖括号 + 中间斜杠
+        add_path([(6.2, 4.8), (2.9, 8.0), (6.2, 11.2)])
+        add_path([(9.8, 4.8), (13.1, 8.0), (9.8, 11.2)])
+        add_path([(9.1, 3.4), (6.9, 12.6)])
 
     def stroke_cov(nx: float, ny: float) -> float:
         dmin = 1e9

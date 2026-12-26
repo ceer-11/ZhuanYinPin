@@ -6,6 +6,7 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 import tkinter as tk
+import webbrowser
 from tkinter import colorchooser, filedialog, messagebox
 
 from ..core.converter import APP_NAME, APP_VERSION, BITRATE_OPTIONS, DEFAULT_BITRATE
@@ -34,6 +35,10 @@ expose_theme_colors(globals())
 
 from .rendering import _pill_photo, draw_icon, draw_round_rect
 from .widgets import ModernCheck, PillButton, PillScrollbar, PillSelect, RoundedCard, RoundedEntry
+
+
+# 项目 GitHub 仓库地址：设置「关于」页展示并可一键打开
+GITHUB_REPO_URL = "https://github.com/ceer-11/ZhuanYinPin"
 
 
 # ---------------------------------------------------------------------------
@@ -1210,6 +1215,10 @@ class SettingsDialog(tk.Toplevel):
         _support_row(
             "message", "问题反馈", "遇到问题或有改进建议，告诉我们",
             "问题反馈", lambda: self.app.open_feedback_dialog(), divider=True,
+        )
+        _support_row(
+            "code", "GitHub 开源仓库", GITHUB_REPO_URL.replace("https://", ""),
+            "打开", lambda: webbrowser.open(GITHUB_REPO_URL, new=2), divider=True,
         )
         support_card.sync_height()
 
